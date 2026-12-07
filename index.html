@@ -239,6 +239,7 @@
   .badge.pending{background:#fef3c7;color:#92400e}
   .badge.confirmed{background:#d1fae5;color:#065f46}
   .badge.cancelled{background:#fee2e2;color:#991b1b}
+  .badge.unpublished{background:#f1f5f9;color:#475569}
 
   .row-actions{display:flex;gap:.35rem;flex-wrap:wrap}
   .thumb{width:52px;height:36px;object-fit:cover;border-radius:6px;border:1px solid var(--border)}
@@ -330,6 +331,32 @@
   .empty i{font-size:2rem;color:var(--blue-200);display:block;margin-bottom:.5rem}
 
   .form-row{display:grid;grid-template-columns:1fr 1fr;gap:.75rem}
+
+  /* ========== FB PREVIEW ========== */
+  .fb-photo-preview{
+    margin-top:.5rem;
+    position:relative;
+    width:140px;
+    border-radius:10px;
+    overflow:hidden;
+    border:1px solid var(--border);
+    display:none;
+  }
+  .fb-photo-preview img{width:100%;height:90px;object-fit:cover;display:block}
+  .fb-photo-preview button{
+    position:absolute;top:4px;right:4px;
+    width:24px;height:24px;border-radius:50%;
+    background:rgba(0,0,0,.6);color:#fff;border:none;
+    font-size:.7rem;display:flex;align-items:center;justify-content:center;
+  }
+  .fb-photo-preview button:hover{background:var(--danger)}
+
+  .fb-stars-input{display:flex;gap:.35rem;font-size:1.4rem;color:#d1d5db}
+  .fb-stars-input i{cursor:pointer;transition:.15s}
+  .fb-stars-input i:hover{transform:scale(1.15)}
+  .fb-stars-input i.active{color:var(--warning)}
+
+  .fb-stars-display{color:var(--warning);font-size:.85rem;letter-spacing:1px}
 
   /* ========== RESPONSIVO ========== */
   .sidebar-backdrop{
@@ -462,16 +489,17 @@ const state = { user:null, role:null, permissions:[], currentPage:'dashboard', d
    PERMISSÕES
    ===================================================================== */
 const ROLE_PERMISSIONS = {
-  owner:       ['dashboard','trips','reservations','finance','reports','settings','manage_users'],
-  admin:       ['dashboard','trips','reservations','finance','reports','settings'],
+  owner:       ['dashboard','trips','reservations','feedbacks','finance','reports','settings','manage_users'],
+  admin:       ['dashboard','trips','reservations','feedbacks','finance','reports','settings'],
   financeiro:  ['dashboard','finance','reports'],
-  visualizador:['dashboard','trips','reservations','reports'],
+  visualizador:['dashboard','trips','reservations','feedbacks','reports'],
 };
 
 const MENU = [
   { key:'dashboard',    label:'Dashboard',     icon:'fa-chart-line',     title:'Dashboard',     sub:'Visão geral' },
   { key:'trips',        label:'Viagens',       icon:'fa-route',          title:'Viagens',       sub:'Destinos cadastrados' },
   { key:'reservations', label:'Reservas',      icon:'fa-clipboard-list', title:'Reservas',      sub:'Solicitações de clientes' },
+  { key:'feedbacks',    label:'Feedbacks',     icon:'fa-comment-dots',   title:'Feedbacks',     sub:'Depoimentos publicados no site' },
   { key:'settings',     label:'Configurações', icon:'fa-gear',           title:'Configurações', sub:'Conta e segurança' },
 ];
 
@@ -618,6 +646,7 @@ async function navigate(page){
     if(page==='dashboard')    await renderDashboard();
     if(page==='trips')        await renderTrips();
     if(page==='reservations') await renderReservations();
+    if(page==='feedbacks')    await renderFeedbacks();
     if(page==='settings')     await renderSettings();
   }catch(err){
     console.error('Erro em', page, err);
@@ -629,15 +658,18 @@ async function navigate(page){
    DASHBOARD
    ===================================================================== */
 async function renderDashboard(){
-  const [resRes, tripRes] = await Promise.all([
+  const [resRes, tripRes, fbRes] = await Promise.all([
     sb.from('reservas').select('id,nome,destino,assento,pagamento'),
     sb.from('viagens').select('id,nome,data_inicio,data_fim,preco'),
+    sb.from('feedbacks').select('id'),
   ]);
   if(resRes.error) console.warn('reservas:', resRes.error);
   if(tripRes.error) console.warn('viagens:', tripRes.error);
+  if(fbRes.error) console.warn('feedbacks:', fbRes.error);
 
   const reservas = resRes.data || [];
   const viagens = tripRes.data || [];
+  const feedbacks = fbRes.data || [];
 
   $('#view').innerHTML = `
     <div class="cards">
@@ -648,6 +680,10 @@ async function renderDashboard(){
       <div class="card">
         <div class="label">Viagens cadastradas</div>
         <div class="value">${viagens.length}</div>
+      </div>
+      <div class="card">
+        <div class="label">Feedbacks publicados</div>
+        <div class="value success">${feedbacks.length}</div>
       </div>
     </div>
     <div class="table-wrap">
@@ -726,7 +762,6 @@ async function renderTrips(){
   });
 }
 
-/* ---------- Formulário de viagem (criar / editar) ---------- */
 function openTripForm(id=null){
   const trip = id ? state.data.trips.find(t=>String(t.id)===String(id)) : null;
 
@@ -781,7 +816,6 @@ function openTripForm(id=null){
     </button>
   `);
 
-  // Preview inicial (se já existir imagem)
   const imgAtual = trip?.imagem || '';
   if(imgAtual){
     $('#f-img-preview').innerHTML = `
@@ -790,7 +824,6 @@ function openTripForm(id=null){
     `;
   }
 
-  // Preview ao escolher novo arquivo
   $('#f-img-file').onchange = e=>{
     const file = e.target.files[0];
     if(!file) return;
@@ -1040,6 +1073,240 @@ async function deleteReservation(id){
   if(error){ toast('Erro: '+error.message,'error'); return; }
   toast('Reserva excluída.','success');
   renderReservations();
+}
+
+/* =====================================================================
+   FEEDBACKS — lista + CRUD
+   ===================================================================== */
+async function renderFeedbacks(){
+  $('#page-actions').innerHTML = `
+    <button class="btn btn-primary btn-sm" id="new-fb-btn">
+      <i class="fas fa-plus"></i> Novo feedback
+    </button>
+  `;
+  $('#new-fb-btn').onclick = ()=> openFeedbackForm();
+
+  const { data, error } = await sb.from('feedbacks').select('*').order('criado_em',{ascending:false});
+  if(error) throw error;
+  state.data.feedbacks = data || [];
+
+  $('#view').innerHTML = `
+    <div class="table-wrap">
+      <div class="table-scroll">
+        <table>
+          <thead>
+            <tr>
+              <th>Foto</th>
+              <th>Nome</th>
+              <th>Local</th>
+              <th>Mensagem</th>
+              <th>Nota</th>
+              <th>Data</th>
+              <th>Ações</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${state.data.feedbacks.map(f=>`
+              <tr>
+                <td>${f.foto_url?`<img class="thumb" src="${esc(f.foto_url)}" alt="">`:'—'}</td>
+                <td><strong>${esc(f.nome)}</strong></td>
+                <td>${esc(f.local||'—')}</td>
+                <td title="${esc(f.mensagem)}">${esc((f.mensagem||'').slice(0,60))}${(f.mensagem||'').length>60?'…':''}</td>
+                <td><span class="fb-stars-display">${'★'.repeat(f.nota||5)}${'☆'.repeat(5-(f.nota||5))}</span></td>
+                <td>${fmtDate(f.criado_em)}</td>
+                <td class="row-actions">
+                  <button class="btn btn-ghost btn-sm" data-act="edit" data-id="${f.id}">
+                    <i class="fas fa-pen"></i> Editar
+                  </button>
+                  <button class="btn btn-danger btn-sm" data-act="del" data-id="${f.id}">
+                    <i class="fas fa-trash"></i> Excluir
+                  </button>
+                </td>
+              </tr>`).join('') || '<tr><td colspan="7" class="empty"><i class="fas fa-comment-slash"></i>Nenhum feedback publicado ainda.</td></tr>'}
+          </tbody>
+        </table>
+      </div>
+    </div>`;
+
+  $('#view').querySelectorAll('[data-act]').forEach(btn=>{
+    const id = btn.dataset.id, act = btn.dataset.act;
+    btn.onclick = ()=>{
+      if(act==='edit') openFeedbackForm(id);
+      if(act==='del') deleteFeedback(id);
+    };
+  });
+}
+
+function openFeedbackForm(id = null){
+  const editing = !!id;
+  const fb = editing ? state.data.feedbacks.find(f=>String(f.id)===String(id)) : null;
+
+  if(editing && !fb){ toast('Feedback não encontrado.','error'); return; }
+
+  const nota = fb?.nota || 5;
+  const fotoUrl = fb?.foto_url || '';
+
+  openModal(
+    editing ? 'Editar feedback' : 'Novo feedback',
+    `
+      <div class="field">
+        <label for="fb-nome">Nome *</label>
+        <input type="text" id="fb-nome" placeholder="Nome do passageiro" value="${esc(fb?.nome||'')}" />
+      </div>
+      <div class="field">
+        <label for="fb-local">Destino / Viagem</label>
+        <input type="text" id="fb-local" placeholder="Ex.: Petrolândia - Réveillon" value="${esc(fb?.local||'')}" />
+      </div>
+      <div class="field">
+        <label for="fb-mensagem">Mensagem *</label>
+        <textarea id="fb-mensagem" rows="4" placeholder="O que o cliente disse..." maxlength="280">${esc(fb?.mensagem||'')}</textarea>
+      </div>
+      <div class="field">
+        <label>Avaliação</label>
+        <div class="fb-stars-input" id="fb-stars-input">
+          <i class="fas fa-star ${nota>=1?'active':''}" data-value="1"></i>
+          <i class="fas fa-star ${nota>=2?'active':''}" data-value="2"></i>
+          <i class="fas fa-star ${nota>=3?'active':''}" data-value="3"></i>
+          <i class="fas fa-star ${nota>=4?'active':''}" data-value="4"></i>
+          <i class="fas fa-star ${nota>=5?'active':''}" data-value="5"></i>
+        </div>
+      </div>
+      <div class="field">
+        <label for="fb-foto">Foto (upload para o bucket <code>feedbacks</code>)</label>
+        <input type="file" id="fb-foto" accept="image/*" style="padding:.55rem" />
+        <small style="color:var(--muted);font-size:.75rem;display:block;margin-top:.35rem;">
+          JPG ou PNG, até 5 MB. Ao salvar, a imagem será enviada para o Storage e a URL salva no banco.
+        </small>
+        <div class="fb-photo-preview" id="fb-photo-preview" style="${fotoUrl?'display:block;':''}">
+          <img id="fb-photo-preview-img" src="${esc(fotoUrl)}" alt="" />
+          <button type="button" id="fb-photo-remove" title="Remover foto">
+            <i class="fas fa-times"></i>
+          </button>
+        </div>
+      </div>
+      <div class="error-msg" id="fb-form-error"></div>
+    `,
+    `
+      <button class="btn btn-ghost" onclick="window.closeModal()">Cancelar</button>
+      <button class="btn btn-primary" id="fb-save-btn">
+        <i class="fas fa-floppy-disk"></i> ${editing?'Salvar alterações':'Publicar feedback'}
+      </button>
+    `
+  );
+
+  let notaAtual = nota;
+  const starsEl = $('#fb-stars-input');
+  starsEl.querySelectorAll('i').forEach(star=>{
+    star.onclick = ()=>{
+      notaAtual = parseInt(star.dataset.value,10);
+      starsEl.querySelectorAll('i').forEach(s=>{
+        s.classList.toggle('active', parseInt(s.dataset.value,10)<=notaAtual);
+      });
+    };
+  });
+
+  const fotoInput = $('#fb-foto');
+  const preview = $('#fb-photo-preview');
+  const previewImg = $('#fb-photo-preview-img');
+  const removeBtn = $('#fb-photo-remove');
+  let novoArquivo = null;
+  let removerFoto = false;
+
+  fotoInput.onchange = ()=>{
+    const file = fotoInput.files[0];
+    if(!file) return;
+    if(!file.type.startsWith('image/')){ toast('Selecione uma imagem JPG ou PNG.','error'); fotoInput.value=''; return; }
+    if(file.size > 5*1024*1024){ toast('Imagem deve ter até 5MB.','error'); fotoInput.value=''; return; }
+    novoArquivo = file;
+    removerFoto = false;
+    const r = new FileReader();
+    r.onload = e=>{ previewImg.src = e.target.result; preview.style.display='block'; };
+    r.readAsDataURL(file);
+  };
+
+  removeBtn.onclick = ()=>{
+    novoArquivo = null;
+    removerFoto = true;
+    fotoInput.value = '';
+    preview.style.display = 'none';
+    previewImg.src = '';
+  };
+
+  $('#fb-save-btn').onclick = async ()=>{
+    const nome = $('#fb-nome').value.trim();
+    const local = $('#fb-local').value.trim();
+    const mensagem = $('#fb-mensagem').value.trim();
+    const errEl = $('#fb-form-error');
+    errEl.textContent = '';
+
+    if(!nome){ errEl.textContent = 'Informe o nome.'; return; }
+    if(!mensagem){ errEl.textContent = 'Informe a mensagem.'; return; }
+
+    const btn = $('#fb-save-btn');
+    btn.disabled = true;
+    btn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Salvando…';
+
+    try{
+      let fotoUrlFinal = fotoUrl;
+
+      if(removerFoto && !novoArquivo){
+        fotoUrlFinal = '';
+      }
+
+      if(novoArquivo){
+        const ext = novoArquivo.name.split('.').pop().toLowerCase();
+        const fileName = `fb_${Date.now()}_${Math.random().toString(36).slice(2,8)}.${ext}`;
+        const { error: upErr } = await sb.storage
+          .from('feedbacks')
+          .upload(fileName, novoArquivo, { cacheControl: '3600', upsert: false, contentType: novoArquivo.type });
+        if(upErr) throw new Error('Upload falhou: ' + upErr.message);
+        const { data: urlData } = sb.storage.from('feedbacks').getPublicUrl(fileName);
+        fotoUrlFinal = urlData.publicUrl;
+      }
+
+      const payload = { nome, local, mensagem, nota: notaAtual, foto_url: fotoUrlFinal };
+
+      if(editing){
+        const { error } = await sb.from('feedbacks').update(payload).eq('id', id);
+        if(error) throw error;
+        toast('Feedback atualizado.','success');
+      }else{
+        const { error } = await sb.from('feedbacks').insert([payload]);
+        if(error) throw error;
+        toast('Feedback publicado.','success');
+      }
+
+      closeModal();
+      renderFeedbacks();
+    }catch(err){
+      console.error(err);
+      errEl.textContent = err.message || 'Erro ao salvar.';
+    }finally{
+      btn.disabled = false;
+      btn.innerHTML = `<i class="fas fa-floppy-disk"></i> ${editing?'Salvar alterações':'Publicar feedback'}`;
+    }
+  };
+}
+
+async function deleteFeedback(id){
+  if(!confirm('Excluir este feedback? A foto também será removida do Storage.')) return;
+  try{
+    const fb = state.data.feedbacks.find(f=>String(f.id)===String(id));
+    if(fb?.foto_url){
+      const parts = fb.foto_url.split('/');
+      const fileName = parts[parts.length-1];
+      if(fileName){
+        await sb.storage.from('feedbacks').remove([fileName]);
+      }
+    }
+    const { error } = await sb.from('feedbacks').delete().eq('id', id);
+    if(error) throw error;
+    toast('Feedback excluído.','success');
+    renderFeedbacks();
+  }catch(err){
+    console.error(err);
+    toast('Erro: ' + (err.message||'ao excluir'),'error');
+  }
 }
 
 /* =====================================================================
