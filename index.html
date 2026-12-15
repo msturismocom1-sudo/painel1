@@ -9,6 +9,7 @@
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Poppins:wght@500;600;700&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<script src="https://cdn.jsdelivr.net/npm/exceljs@4.4.0/dist/exceljs.min.js"></script>
 <style>
   :root{
     --blue-50:#eff6ff;
@@ -930,7 +931,7 @@ async function deleteTrip(id){
 }
 
 /* =====================================================================
-   RESERVAS — agrupadas por destino + exportar CSV
+   RESERVAS — agrupadas por destino + exportar XLSX
    ===================================================================== */
 async function renderReservations(){
   const { data, error } = await sb.from('reservas').select('*');
@@ -948,10 +949,10 @@ async function renderReservations(){
 
   $('#page-actions').innerHTML = `
     <button class="btn btn-primary btn-sm" id="export-all">
-      <i class="fas fa-file-csv"></i> Baixar todas (${state.data.reservations.length})
+      <i class="fas fa-file-excel"></i> Baixar todas (${state.data.reservations.length})
     </button>
   `;
-  $('#export-all').onclick = ()=> exportarCSV(state.data.reservations, 'todas-reservas');
+  $('#export-all').onclick = ()=> exportarXLSX(state.data.reservations, 'todas-reservas', 'Todas Reservas');
 
   if(destinos.length === 0){
     $('#view').innerHTML = `
@@ -1014,7 +1015,7 @@ async function renderReservations(){
   $('#view').querySelectorAll('[data-export]').forEach(btn=>{
     btn.onclick = ()=>{
       const destino = btn.dataset.export;
-      exportarCSV(grupos[destino], `reservas-${destino}`);
+      exportarXLSX(grupos[destino], `reservas-${destino}`, destino);
     };
   });
 
@@ -1028,31 +1029,102 @@ async function renderReservations(){
 }
 
 /* =====================================================================
-   EXPORTAR CSV
+   EXPORTAR XLSX — sequência, nome completo, colunas ajustadas e cabeçalho estilizado
    ===================================================================== */
-function exportarCSV(linhas, nomeArquivo){
+async function exportarXLSX(linhas, nomeArquivo, nomeAba = 'Reservas'){
   if(!linhas || linhas.length === 0){
     toast('Nada para exportar.','error');
     return;
   }
-  const cabecalho = ['Nome','Telefone','CPF','Destino','Assento','Pagamento'];
-  const dados = linhas.map(r=>[
-    r.nome||'', r.telefone||'', r.cpf||'', r.destino||'', r.assento??'', r.pagamento||''
-  ]);
-  const csv = [cabecalho, ...dados]
-    .map(linha => linha.map(c=>`"${String(c).replace(/"/g,'""')}"`).join(';'))
-    .join('\r\n');
 
-  const blob = new Blob(['\uFEFF' + csv], {type:'text/csv;charset=utf-8;'});
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = `${nomeArquivo}-${new Date().toISOString().slice(0,10)}.csv`;
-  document.body.appendChild(a);
-  a.click();
-  document.body.removeChild(a);
-  URL.revokeObjectURL(url);
-  toast('Download iniciado.','success');
+  try{
+    // Ordena por nome completo (A-Z), ignorando acentos
+    const ordenadas = [...linhas].sort((a,b) =>
+      String(a.nome||'').localeCompare(String(b.nome||''), 'pt-BR', { sensitivity:'base' })
+    );
+
+    const wb = new ExcelJS.Workbook();
+    wb.creator = 'MS Turismo';
+    wb.created = new Date();
+
+    const ws = wb.addWorksheet(nomeAba.slice(0, 31));
+
+    ws.columns = [
+      { header:'Nº',            key:'num',       width: 6  },
+      { header:'Nome completo', key:'nome',      width: 34 },
+      { header:'Telefone',      key:'telefone',  width: 18 },
+      { header:'CPF',           key:'cpf',       width: 16 },
+      { header:'Destino',       key:'destino',   width: 28 },
+      { header:'Assento',       key:'assento',   width: 10 },
+      { header:'Pagamento',     key:'pagamento', width: 16 },
+    ];
+
+    // Estilo do cabeçalho
+    const header = ws.getRow(1);
+    header.font = { bold: true, color: { argb:'FF1D4ED8' } };
+    header.fill = { type:'pattern', pattern:'solid', fgColor:{ argb:'FFDBEAFE' } };
+    header.alignment = { horizontal:'center', vertical:'center' };
+    header.height = 22;
+    header.eachCell(cell=>{
+      cell.border = {
+        top:    { style:'thin', color:{ argb:'FFBFDBFE' } },
+        bottom: { style:'thin', color:{ argb:'FFBFDBFE' } },
+        left:   { style:'thin', color:{ argb:'FFBFDBFE' } },
+        right:  { style:'thin', color:{ argb:'FFBFDBFE' } },
+      };
+    });
+
+    // Dados
+    ordenadas.forEach((r, i)=>{
+      ws.addRow({
+        num: i + 1,
+        nome: r.nome || '',
+        telefone: r.telefone || '',
+        cpf: r.cpf || '',
+        destino: r.destino || '',
+        assento: r.assento ?? '',
+        pagamento: r.pagamento || ''
+      });
+    });
+
+    // Centraliza Nº e Assento + bordas suaves nas linhas
+    ws.eachRow((row, rowNumber)=>{
+      if(rowNumber === 1) return;
+      row.getCell(1).alignment = { horizontal:'center' };
+      row.getCell(6).alignment = { horizontal:'center' };
+      row.eachCell(cell=>{
+        cell.border = {
+          bottom: { style:'hair', color:{ argb:'FFE2E8F0' } }
+        };
+      });
+    });
+
+    // Congela cabeçalho
+    ws.views = [{ state:'frozen', ySplit: 1 }];
+
+    // Filtro automático no cabeçalho
+    ws.autoFilter = {
+      from: { row: 1, column: 1 },
+      to:   { row: 1, column: 7 }
+    };
+
+    const buffer = await wb.xlsx.writeBuffer();
+    const blob = new Blob([buffer], { type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+    const url = URL.createObjectURL(blob);
+
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${nomeArquivo}-${new Date().toISOString().slice(0,10)}.xlsx`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+
+    toast('Download iniciado.','success');
+  }catch(err){
+    console.error(err);
+    toast('Erro ao gerar XLSX: ' + (err.message||'desconhecido'),'error');
+  }
 }
 
 /* =====================================================================
